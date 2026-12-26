@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ShnukAI Relay</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;font-family:system-ui,sans-serif;background:#0a0c10;color:#eef2f7;display:grid;place-items:center}
+.c{text-align:center;padding:24px}
+h1{font-size:18px;margin-bottom:8px}
+p{font-size:13px;color:rgba(238,242,247,.6)}
+.ok{color:#2fd07a}
+.err{color:#ff3b2f}
+</style>
+</head>
+<body>
+<div class="c">
+  <h1>ShnukAI Relay</h1>
+  <p id="st" class="ok">Ожидание запросов от ShnukOS…</p>
+</div>
+<script>
+(function(){
+  'use strict';
+  var ENDPOINTS = [
+    'https://text.pollinations.ai/openai',
+    'https://api.allorigins.win/raw?url='
+  ];
+  var FALLBACK = 'https://text.pollinations.ai/';
+  var st = document.getElementById('st');
+
+  function setStatus(text, err) {
+    st.textContent = text;
+    st.className = err ? 'err' : 'ok';
+  }
+
+  function postTo(target, data) {
+    try { target.postMessage(data, '*'); } catch (e) {}
+  }
+
+  async function openaiReq(payload, signal) {
+    var res = await fetch('https://text.pollinations.ai/openai', {
+      method: 'POST', signal: signal, cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error('openai: ' + res.status);
+    var j = await res.json();
+    var txt = j.choices && j.choices[0] && (j.choices[0].message && j.choices[0].message.content || j.choices[0].text);
+    if (!txt) throw new Error('openai: пустой ответ');
+    return txt;
+  }
+
+  async function textReq(messages, model, signal) {
+    var last = '';
+    for (var i = 0; i < messages.length; i++) {
+      var m = messages[i];
+      if (m.role === 'user') last = m.content;
+    }
+    if (!last) throw new Error('text: нет вопроса');
+    var sys = '';
+    for (var i = 0; i < messages.length; i++) {
+      if (messages[i].role === 'system') { sys = messages[i].content; break; }
+    }
+    var url = 'https://text.pollinations.ai/' + encodeURIComponent(last) +
+      '?model=' + encodeURIComponent(model || 'openai') +
+      '&system=' + encodeURIComponent(sys) +
+      '&referrer=shnukos';
+    var res = await fetch(url, { signal: signal, cache: 'no-store' });
+    if (!res.ok) throw new Error('text: ' + res.status);
+    var txt = (await res.text()).trim();
+    if (!txt) throw new Error('text: пустой ответ');
+    return txt;
+  }
+
+  async function handle(data, origin) {
+    if (!data || data.shnuk !== 'ask' || !data.id) return;
+    var id = data.id;
+    var payload = data.payload;
+    if (!payload || !Array.isArray(payload.messages)) {
+      postTo(window.parent, { shnuk: 'answer', id: id, error: 'нет сообщений' });
+      return;
+    }
+    setStatus('Обработка запроса…');
+    var ac = new AbortController();
+    var to = setTimeout(function() { ac.abort(); }, 60000);
+    try {
+      var txt = '';
+      try {
+        txt = await openaiReq({
+          model: payload.model || 'openai',
+          messages: payload.messages,
+          temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.7,
+          stream: false
+        }, ac.signal);
+      } catch (e1) {
+        try {
+          txt = await textReq(payload.messages, payload.model || 'openai', ac.signal);
+        } catch (e2) {
+          throw new Error('все шлюзы недоступны: ' + String(e1.message || e1));
+        }
+      }
+      clearTimeout(to);
+      setStatus('Ответ отправлен (' + txt.length + ' симв.)');
+      postTo(window.parent, { shnuk: 'answer', id: id, text: txt });
+    } catch (e) {
+      clearTimeout(to);
+      setStatus('Ошибка: ' + (e.message || e), true);
+      postTo(window.parent, { shnuk: 'answer', id: id, error: String(e.message || e) });
+    }
+  }
+
+  window.addEventListener('message', function(e) {
+    handle(e.data, e.origin);
+  });
+
+  /* ping для проверки доступности */
+  postTo(window.parent, { shnuk: 'relay-ready' });
+})();
+</script>
+</body>
+</html>
