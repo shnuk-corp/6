@@ -9,113 +9,117 @@
 html,body{height:100%;font-family:system-ui,sans-serif;background:#0a0c10;color:#eef2f7;display:grid;place-items:center}
 .c{text-align:center;padding:24px}
 h1{font-size:18px;margin-bottom:8px}
-p{font-size:13px;color:rgba(238,242,247,.6)}
-.ok{color:#2fd07a}
-.err{color:#ff3b2f}
+p{font-size:13px;color:#9fe3b4;min-height:18px}
 </style>
 </head>
 <body>
 <div class="c">
   <h1>ShnukAI Relay</h1>
-  <p id="st" class="ok">Ожидание запросов от ShnukOS…</p>
+  <p id="st">Ожидание запросов от ShnukOS…</p>
 </div>
 <script>
 (function(){
-  'use strict';
-  var ENDPOINTS = [
-    'https://text.pollinations.ai/openai',
-    'https://api.allorigins.win/raw?url='
-  ];
-  var FALLBACK = 'https://text.pollinations.ai/';
-  var st = document.getElementById('st');
+'use strict';
+var MODELS = ['openai','mistral','llama','qwen-coder','deepseek'];
+var OPENAI_URL = 'https://text.pollinations.ai/openai';
+var POST_URL = 'https://text.pollinations.ai/';
+var stEl = document.getElementById('st');
 
-  function setStatus(text, err) {
-    st.textContent = text;
-    st.className = err ? 'err' : 'ok';
-  }
+function st(t, err){ stEl.textContent = t; stEl.style.color = err ? '#ff8a8a' : '#9fe3b4'; }
+function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+function retryable(e){ return e && e.retryable; }
+function httpErr(res){
+  var e = new Error('http ' + res.status);
+  if (res.status === 429 || res.status === 401 || res.status === 402 || res.status === 403 || res.status >= 500) e.retryable = true;
+  return e;
+}
+function lastUser(m){ for (var i = m.length - 1; i >= 0; i--) if (m[i].role === 'user') return m[i].content || ''; return ''; }
+function sysOf(m){ for (var i = 0; i < m.length; i++) if (m[i].role === 'system') return m[i].content || ''; return ''; }
 
-  function postTo(target, data) {
-    try { target.postMessage(data, '*'); } catch (e) {}
-  }
-
-  async function openaiReq(payload, signal) {
-    var res = await fetch('https://text.pollinations.ai/openai', {
-      method: 'POST', signal: signal, cache: 'no-store',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    if (!res.ok) throw new Error('openai: ' + res.status);
-    var j = await res.json();
-    var txt = j.choices && j.choices[0] && (j.choices[0].message && j.choices[0].message.content || j.choices[0].text);
-    if (!txt) throw new Error('openai: пустой ответ');
-    return txt;
-  }
-
-  async function textReq(messages, model, signal) {
-    var last = '';
-    for (var i = 0; i < messages.length; i++) {
-      var m = messages[i];
-      if (m.role === 'user') last = m.content;
-    }
-    if (!last) throw new Error('text: нет вопроса');
-    var sys = '';
-    for (var i = 0; i < messages.length; i++) {
-      if (messages[i].role === 'system') { sys = messages[i].content; break; }
-    }
-    var url = 'https://text.pollinations.ai/' + encodeURIComponent(last) +
-      '?model=' + encodeURIComponent(model || 'openai') +
-      '&system=' + encodeURIComponent(sys) +
-      '&referrer=shnukos';
-    var res = await fetch(url, { signal: signal, cache: 'no-store' });
-    if (!res.ok) throw new Error('text: ' + res.status);
-    var txt = (await res.text()).trim();
-    if (!txt) throw new Error('text: пустой ответ');
-    return txt;
-  }
-
-  async function handle(data, origin) {
-    if (!data || data.shnuk !== 'ask' || !data.id) return;
-    var id = data.id;
-    var payload = data.payload;
-    if (!payload || !Array.isArray(payload.messages)) {
-      postTo(window.parent, { shnuk: 'answer', id: id, error: 'нет сообщений' });
-      return;
-    }
-    setStatus('Обработка запроса…');
-    var ac = new AbortController();
-    var to = setTimeout(function() { ac.abort(); }, 60000);
-    try {
-      var txt = '';
-      try {
-        txt = await openaiReq({
-          model: payload.model || 'openai',
-          messages: payload.messages,
-          temperature: typeof payload.temperature === 'number' ? payload.temperature : 0.7,
-          stream: false
-        }, ac.signal);
-      } catch (e1) {
-        try {
-          txt = await textReq(payload.messages, payload.model || 'openai', ac.signal);
-        } catch (e2) {
-          throw new Error('все шлюзы недоступны: ' + String(e1.message || e1));
-        }
-      }
-      clearTimeout(to);
-      setStatus('Ответ отправлен (' + txt.length + ' симв.)');
-      postTo(window.parent, { shnuk: 'answer', id: id, text: txt });
-    } catch (e) {
-      clearTimeout(to);
-      setStatus('Ошибка: ' + (e.message || e), true);
-      postTo(window.parent, { shnuk: 'answer', id: id, error: String(e.message || e) });
-    }
-  }
-
-  window.addEventListener('message', function(e) {
-    handle(e.data, e.origin);
+async function postOpenAI(model, messages, signal){
+  var res = await fetch(OPENAI_URL, {
+    method: 'POST', signal: signal, cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: model, messages: messages, temperature: 0.7, stream: false, referrer: 'shnuk-relay' })
   });
+  if (!res.ok) throw httpErr(res);
+  var j = await res.json();
+  var t = j && j.choices && j.choices[0] && (j.choices[0].message && j.choices[0].message.content || j.choices[0].text);
+  if (!t) throw new Error('пустой json');
+  return t;
+}
+async function postPlain(model, messages, signal){
+  var res = await fetch(POST_URL, {
+    method: 'POST', signal: signal, cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: model, messages: messages, temperature: 0.7, referrer: 'shnuk-relay' })
+  });
+  if (!res.ok) throw httpErr(res);
+  var t = (await res.text()).trim();
+  if (!t) throw new Error('пустой текст');
+  return t;
+}
+async function getText(model, messages, signal){
+  var q = lastUser(messages);
+  if (!q) throw new Error('нет вопроса');
+  var url = POST_URL + encodeURIComponent(q) +
+    '?model=' + encodeURIComponent(model) +
+    '&system=' + encodeURIComponent(sysOf(messages)) +
+    '&referrer=shnuk-relay';
+  var res = await fetch(url, { signal: signal, cache: 'no-store' });
+  if (!res.ok) throw httpErr(res);
+  var t = (await res.text()).trim();
+  if (!t) throw new Error('пустой текст');
+  return t;
+}
 
-  /* ping для проверки доступности */
-  postTo(window.parent, { shnuk: 'relay-ready' });
+/* Перебор: модель × способ запроса, с паузой на 429/5xx. */
+async function solve(payload, signal){
+  var messages = (payload && payload.messages) || [];
+  var errs = [];
+  for (var mi = 0; mi < MODELS.length; mi++){
+    var model = MODELS[mi];
+    var steps = [postOpenAI, postPlain, getText];
+    for (var si = 0; si < steps.length; si++){
+      if (signal.aborted) throw new Error('отменено');
+      try {
+        return await steps[si](model, messages, signal);
+      } catch (e) {
+        errs.push(model + '#' + si + ': ' + (e && e.message || e));
+        if (retryable(e)) await sleep(1100);
+      }
+    }
+  }
+  throw new Error(errs.slice(-3).join(' | ') || 'все попытки неудачны');
+}
+
+window.addEventListener('message', function(e){
+  var d = e.data;
+  if (!d || typeof d !== 'object') return;
+  var src = e.source;
+  if (d.shnuk === 'ping'){ try { src.postMessage({ shnuk: 'pong', id: d.id }, '*'); } catch (x) {} return; }
+  if (d.shnuk !== 'ask' || !d.id) return;
+  (async function(){
+    var ac = new AbortController();
+    var to = setTimeout(function(){ ac.abort(); }, 75000);
+    try {
+      st('Запрос → pollinations…');
+      var text = await solve(d.payload || {}, ac.signal);
+      clearTimeout(to);
+      st('Ответ отправлен (' + text.length + ' симв.)');
+      src.postMessage({ shnuk: 'answer', id: d.id, text: text }, '*');
+    } catch (err) {
+      clearTimeout(to);
+      st('Ошибка: ' + (err && err.message || err), true);
+      src.postMessage({ shnuk: 'answer', id: d.id, error: String(err && err.message || err) }, '*');
+    }
+  })();
+});
+
+if (window.parent && window.parent !== window) {
+  try { window.parent.postMessage({ shnuk: 'relay-ready' }, '*'); } catch (e) {}
+}
+st('Ожидание запросов от ShnukOS…');
 })();
 </script>
 </body>
